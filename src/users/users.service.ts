@@ -10,6 +10,8 @@ export interface CreateUserInput {
   password?: string;
   googleId?: string;
   role?: UserRole;
+  timezone?: string;
+  dataAuthorizationDate?: Date | null;
 }
 
 @Injectable()
@@ -76,6 +78,63 @@ export class UsersService {
   async findByUsername(username: string): Promise<UserDocument | null> {
     return this.userModel
       .findOne({ username: username.toLowerCase().trim() })
+      .exec();
+  }
+
+  async findByEmail(email: string): Promise<UserDocument | null> {
+    return this.userModel
+      .findOne({ email: email.toLowerCase().trim() })
+      .exec();
+  }
+
+  async findByIdWithPassword(id: string): Promise<UserDocument | null> {
+    return this.userModel.findById(id).select('+password').exec();
+  }
+
+  async setResetPasswordToken(
+    userId: string,
+    token: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    await this.userModel
+      .findByIdAndUpdate(userId, {
+        $set: {
+          resetPasswordToken: token,
+          resetPasswordExpires: expiresAt,
+        },
+      })
+      .exec();
+  }
+
+  async findByValidResetToken(token: string): Promise<UserDocument | null> {
+    return this.userModel
+      .findOne({
+        resetPasswordToken: token,
+        resetPasswordExpires: { $gt: new Date() },
+      })
+      .exec();
+  }
+
+  async updatePasswordAndClearResetToken(
+    userId: string,
+    passwordHash: string,
+  ): Promise<void> {
+    await this.userModel
+      .findByIdAndUpdate(userId, {
+        $set: {
+          password: passwordHash,
+          resetPasswordToken: null,
+          resetPasswordExpires: null,
+        },
+      })
+      .exec();
+  }
+
+  async updatePassword(userId: string, passwordHash: string): Promise<void> {
+    await this.userModel
+      .findByIdAndUpdate(userId, {
+        $set: { password: passwordHash },
+      })
       .exec();
   }
 }

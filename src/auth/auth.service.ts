@@ -1,23 +1,31 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
-import { UserDocument } from '../users/schemas/user.schema';
+import { UserDocument, UserRole } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
+import { ChangePasswordDto } from './dto/change-password.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 
 const BCRYPT_SALT_ROUNDS = 10;
+const RESET_TOKEN_TTL_MS = 3600000;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly googleClient: OAuth2Client;
 
   constructor(
@@ -51,6 +59,11 @@ export class AuthService {
       username: registerDto.username,
       email: registerDto.email,
       password: passwordHash,
+      role: UserRole.CLIENT,
+      ...(registerDto.timezone ? { timezone: registerDto.timezone } : {}),
+      ...(registerDto.acceptsDataPolicy
+        ? { dataAuthorizationDate: new Date() }
+        : {}),
     });
 
     return this.buildAuthResponse(user);
@@ -117,10 +130,92 @@ export class AuthService {
         username,
         email: payload.email,
         googleId: payload.sub,
+        role: UserRole.CLIENT,
       });
     }
 
     return this.buildAuthResponse(user);
+  }
+
+  async forgotPassword(forgotPasswordDto: ForgotPasswordDto) {
+    const user = await this.usersService.findByEmail(forgotPasswordDto.email);
+
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+
+      await this.usersService.setResetPasswordToken(user.id, token, expiresAt);
+
+      if (this.configService.get<string>('NODE_ENV') !== 'production') {
+        const frontendUrl = this.configService.get<string>(
+          'FRONTEND_URL',
+          'http://localhost:5173',
+        );
+        const resetLink = `${frontendUrl.replace(/\/+$/, '')}/reset-password?token=${token}`;
+        this.logger.log(
+          `[DEV] Password reset para ${user.email} | Token: ${token} | Enlace: ${resetLink}`,
+        );
+      }
+    }
+
+    return {
+      message:
+        'Si el correo está registrado, recibirás instrucciones para restablecer tu contraseña.',
+    };
+  }
+
+  async resetPassword(resetPasswordDto: ResetPasswordDto) {
+    const user = await this.usersService.findByValidResetToken(
+      resetPasswordDto.token,
+    );
+    if (!user) {
+      throw new BadRequestException('El token es inválido o ha expirado');
+    }
+
+    const passwordHash = await bcrypt.hash(
+      resetPasswordDto.newPassword,
+      BCRYPT_SALT_ROUNDS,
+    );
+
+    await this.usersService.updatePasswordAndClearResetToken(
+      user.id,
+      passwordHash,
+    );
+
+    return {
+      message: 'Contraseña restablecida correctamente',
+    };
+  }
+
+  async changePassword(userId: string, changePasswordDto: ChangePasswordDto) {
+    const user = await this.usersService.findByIdWithPassword(userId);
+    if (!user) {
+      throw new UnauthorizedException('Usuario no autorizado');
+    }
+    if (!user.password) {
+      throw new BadRequestException(
+        'La cuenta no tiene una contraseña local configurada',
+      );
+    }
+
+    const isCurrentValid = await bcrypt.compare(
+      changePasswordDto.currentPassword,
+      user.password,
+    );
+    if (!isCurrentValid) {
+      throw new UnauthorizedException('La contraseña actual es incorrecta');
+    }
+
+    const passwordHash = await bcrypt.hash(
+      changePasswordDto.newPassword,
+      BCRYPT_SALT_ROUNDS,
+    );
+
+    await this.usersService.updatePassword(user.id, passwordHash);
+
+    return {
+      message: 'Contraseña actualizada correctamente',
+    };
   }
 
   private async generateUniqueUsername(email: string): Promise<string> {

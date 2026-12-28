@@ -4,8 +4,7 @@ import { HydratedDocument } from 'mongoose';
 export type UserDocument = HydratedDocument<User>;
 
 export enum UserRole {
-  LAWYER = 'lawyer',
-  ASSISTANT = 'assistant',
+  CLIENT = 'client',
   ADMIN = 'admin',
 }
 
@@ -15,6 +14,8 @@ export enum UserRole {
     virtuals: true,
     transform: (_doc, ret: Record<string, unknown>) => {
       delete ret.password;
+      delete ret.resetPasswordToken;
+      delete ret.resetPasswordExpires;
       delete ret.__v;
       return ret;
     },
@@ -36,8 +37,20 @@ export class User {
   @Prop({ required: false, unique: true, sparse: true })
   googleId?: string;
 
-  @Prop({ type: String, enum: UserRole, default: UserRole.LAWYER })
+  @Prop({ type: String, enum: UserRole, default: UserRole.CLIENT })
   role: UserRole;
+
+  @Prop({ type: String, default: 'America/Bogota', trim: true })
+  timezone?: string;
+
+  @Prop({ type: Date, required: false, default: null })
+  dataAuthorizationDate?: Date | null;
+
+  @Prop({ type: String, required: false, default: null })
+  resetPasswordToken?: string | null;
+
+  @Prop({ type: Date, required: false, default: null })
+  resetPasswordExpires?: Date | null;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
